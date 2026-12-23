@@ -1,0 +1,10 @@
+# Ignore OS / Python / temporary artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+*.tmp
+.env
