@@ -103,6 +103,92 @@ def _find_segments(proj: np.ndarray, thr: float, min_len: int) -> List[Tuple[int
     return segs
 
 
+def crop_1024_native(raw_img: Image.Image, tolerance_px: int = 8) -> Tuple[np.ndarray, Dict[str, object]]:
+    """Pure lossless 1:1 crop of a 585x559 UV template centered inside a 1024x1024 output (ZERO resizing).
+
+    Measures the actual 18-island outer bounding box inside the raw image:
+      Expected 18-island span on 585x559: x=19..570 (w=551), y=8..549 (h=541).
+    If the detected span matches 551x541 within `tolerance_px`, crops the exact 585x559 region directly
+    at 1:1 native pixels with zero interpolation/resampling.
+    Otherwise falls back to `auto_pack_raw_panels` and reports the measured scale factor.
+    """
+    rgba = np.array(raw_img.convert("RGBA"), dtype=np.uint8)
+    h, w = rgba.shape[:2]
+    expected_w, expected_h = 551, 541  # (570 - 19), (549 - 8)
+    ox_default = (w - CANVAS_WIDTH) // 2
+    oy_default = (h - CANVAS_HEIGHT) // 2
+
+    # Estimate uniform padding color from corners + inner margin
+    corner_px = np.array(
+        [rgba[4, 4, :3], rgba[4, w - 5, :3], rgba[h - 5, 4, :3], rgba[h - 5, w - 5, :3]],
+        dtype=np.float32,
+    )
+    bg_rgb = np.median(corner_px, axis=0)
+    dist_bg = np.sqrt(np.sum((rgba[..., :3].astype(np.float32) - bg_rgb) ** 2, axis=2))
+    # Also exclude pure black gutter fill inside the 585x559 guide box and the 1px gray frame
+    not_black = rgba[..., :3].max(axis=2) > 22
+    fg = (rgba[..., 3] > 20) & (dist_bg > 24.0) & not_black
+
+    # Ignore any thin 1px frame outline by requiring row/col density >= 25px
+    ys = np.where(fg.sum(axis=1) >= 25)[0]
+    xs = np.where(fg.sum(axis=0) >= 25)[0]
+
+    if len(xs) > 0 and len(ys) > 0:
+        rx1, rx2 = int(xs[0]), int(xs[-1]) + 1
+        ry1, ry2 = int(ys[0]), int(ys[-1]) + 1
+        det_w, det_h = rx2 - rx1, ry2 - ry1
+        scale_x = round(det_w / float(expected_w), 4)
+        scale_y = round(det_h / float(expected_h), 4)
+
+        if abs(det_w - (CANVAS_WIDTH + 2)) <= tolerance_px and abs(det_h - (CANVAS_HEIGHT + 2)) <= tolerance_px:
+            # Exact 587x561 outer 1px guide frame detected -> pure 1:1 crop inside the frame!
+            cx1 = max(0, min(w - CANVAS_WIDTH, rx1 + 1))
+            cy1 = max(0, min(h - CANVAS_HEIGHT, ry1 + 1))
+            cropped = rgba[cy1 : cy1 + CANVAS_HEIGHT, cx1 : cx1 + CANVAS_WIDTH].copy()
+            return cropped, {
+                "mode": "pure_1to1_crop_frame",
+                "resized": False,
+                "detected_span": [det_w, det_h],
+                "expected_span": [CANVAS_WIDTH + 2, CANVAS_HEIGHT + 2],
+                "scale_xy": [round(det_w / float(CANVAS_WIDTH + 2), 4), round(det_h / float(CANVAS_HEIGHT + 2), 4)],
+                "crop_origin": [cx1, cy1],
+                "offset_from_center": [cx1 - ox_default, cy1 - oy_default],
+            }
+
+        if abs(det_w - expected_w) <= tolerance_px and abs(det_h - expected_h) <= tolerance_px:
+            # Pure 1:1 crop aligned to exact (19, 8) UV origin — ZERO resizing!
+            cx1 = max(0, min(w - CANVAS_WIDTH, rx1 - 19))
+            cy1 = max(0, min(h - CANVAS_HEIGHT, ry1 - 8))
+            cropped = rgba[cy1 : cy1 + CANVAS_HEIGHT, cx1 : cx1 + CANVAS_WIDTH].copy()
+            return cropped, {
+                "mode": "pure_1to1_crop_islands",
+                "resized": False,
+                "detected_span": [det_w, det_h],
+                "expected_span": [expected_w, expected_h],
+                "scale_xy": [scale_x, scale_y],
+                "crop_origin": [cx1, cy1],
+                "offset_from_center": [cx1 - ox_default, cy1 - oy_default],
+            }
+
+        # Fallback: Nano Banana zoomed/scaled the UV block -> auto-pack cleanly
+        packed, did_pack = auto_pack_raw_panels(raw_img)
+        return packed, {
+            "mode": "fallback_auto_pack" if did_pack else "fallback_bicubic_resize",
+            "resized": True,
+            "detected_span": [det_w, det_h],
+            "expected_span": [expected_w, expected_h],
+            "scale_xy": [scale_x, scale_y],
+        }
+
+    # Could not detect bounds; try exact centered crop
+    cropped = rgba[oy_default : oy_default + CANVAS_HEIGHT, ox_default : ox_default + CANVAS_WIDTH].copy()
+    return cropped, {
+        "mode": "center_crop_unverified",
+        "resized": False,
+        "crop_origin": [ox_default, oy_default],
+    }
+
+
 def auto_pack_raw_panels(raw_img: Image.Image) -> Tuple[np.ndarray, bool]:
     """Detect and individually pack the 18 UV islands from a 1:1 / non-585x559 raw template render.
 
@@ -353,10 +439,23 @@ def chroma_key_and_despill(
         + (rgb_f[..., 2] - tb) ** 2
     )
 
+    is_magenta = (tr > 200 and tb > 200 and tg < 80)
+    is_green = (tg > 200 and tr < 80 and tb < 80)
+    is_blue = (tb > 200 and tr < 80 and tg < 80)
+
     h, s, _ = rgb_to_hsv_arrays(rgb_f)
     if target_s >= 0.15:
         hue_match = (s > 0.35) & (circular_hue_diff(h, target_h) <= 35.0)
         key_mask = uv_mask & (alpha > 0) & (((dist <= tolerance) & hue_match) | (dist <= tolerance * 0.5))
+        # Also catch JPEG-darkened/compressed chroma slivers (e.g. neck dip at y=74..78 right below torso_top gutter)
+        if is_magenta:
+            r16, g16, b16 = arr[..., 0].astype(np.int16), arr[..., 1].astype(np.int16), arr[..., 2].astype(np.int16)
+            compressed_key = uv_mask & (alpha > 0) & (s > 0.32) & (circular_hue_diff(h, 300.0) <= 38.0) & ((np.minimum(r16, b16) - g16) >= 24)
+            key_mask |= compressed_key
+        elif is_green:
+            r16, g16, b16 = arr[..., 0].astype(np.int16), arr[..., 1].astype(np.int16), arr[..., 2].astype(np.int16)
+            compressed_key = uv_mask & (alpha > 0) & (s > 0.32) & (circular_hue_diff(h, 120.0) <= 38.0) & ((g16 - np.maximum(r16, b16)) >= 24)
+            key_mask |= compressed_key
     else:
         hue_match = np.ones_like(uv_mask, dtype=bool)
         key_mask = uv_mask & (alpha > 0) & (dist <= tolerance)
@@ -365,28 +464,29 @@ def chroma_key_and_despill(
     arr[key_mask] = [0, 0, 0, 0]
 
     cleaned_count = 0
-    is_magenta = (tr > 200 and tb > 200 and tg < 80)
-    is_green = (tg > 200 and tr < 80 and tb < 80)
-    is_blue = (tb > 200 and tr < 80 and tg < 80)
 
-    # 2-pass neighbor cleanup for 1-2px dark JPEG-compressed fringe pixels touching keyed cutouts
+    # 3-pass neighbor cleanup (also bridging the 2px torso_top<->torso_front neck gutter)
     if keyed_count > 0 and (is_magenta or is_green):
         cur_keyed = key_mask.copy()
-        for _ in range(2):
+        # Bridge 2px gutter from torso_top bottom (y=71) to torso_front top (y=74) so neck dip fringe is always treated as adjacent
+        top_neck_cols = cur_keyed[71, 231:359]
+        if np.any(top_neck_cols):
+            cur_keyed[72:74, 231:359] |= top_neck_cols[None, :]
+        for _ in range(3):
             nb = dilate_mask(cur_keyed, 1) & ~cur_keyed & uv_mask & (arr[..., 3] > 0)
             r16 = arr[..., 0].astype(np.int16)
             g16 = arr[..., 1].astype(np.int16)
             b16 = arr[..., 2].astype(np.int16)
             if is_magenta:
-                dark_fringe = nb & ((r16 - g16) > 12) & ((b16 - g16) > 12)
+                dark_fringe = nb & ((r16 - g16) > 10) & ((b16 - g16) > 10)
             else:
-                dark_fringe = nb & ((g16 - r16) > 12) & ((g16 - b16) > 12)
+                dark_fringe = nb & ((g16 - r16) > 10) & ((g16 - b16) > 10)
             if not np.any(dark_fringe):
                 break
             arr[dark_fringe] = [0, 0, 0, 0]
             cur_keyed |= dark_fringe
             cleaned_count += int(dark_fringe.sum())
-        key_mask = cur_keyed
+        key_mask = cur_keyed & uv_mask
 
     if despill_radius > 0 and keyed_count > 0:
         dilated = dilate_mask(key_mask, despill_radius)
@@ -457,6 +557,27 @@ def chroma_key_and_despill(
             if np.any(spill_mask):
                 arr[..., :3][spill_mask] = np.clip(np.round(despilled[spill_mask]), 0, 255).astype(np.uint8)
                 cleaned_count += int(spill_mask.sum())
+
+        # Strict final neutral-despill guarantee within 2px of keyed cutouts so zero purple/green halo survives
+        if is_magenta or is_green:
+            edge2 = dilate_mask(key_mask, 2) & ~key_mask & uv_mask & (arr[..., 3] > 0)
+            if np.any(edge2):
+                r16 = arr[..., 0].astype(np.int16)
+                g16 = arr[..., 1].astype(np.int16)
+                b16 = arr[..., 2].astype(np.int16)
+                if is_magenta:
+                    rem = edge2 & (np.minimum(r16, b16) > (g16 + 4))
+                    if np.any(rem):
+                        cap = np.clip(g16[rem] + 2, 0, 255).astype(np.uint8)
+                        arr[..., 0][rem] = np.minimum(arr[..., 0][rem], cap)
+                        arr[..., 2][rem] = np.minimum(arr[..., 2][rem], cap)
+                        cleaned_count += int(rem.sum())
+                elif is_green:
+                    rem = edge2 & (g16 > (np.maximum(r16, b16) + 4))
+                    if np.any(rem):
+                        cap = np.clip(np.maximum(r16[rem], b16[rem]) + 2, 0, 255).astype(np.uint8)
+                        arr[..., 1][rem] = np.minimum(arr[..., 1][rem], cap)
+                        cleaned_count += int(rem.sum())
 
     return keyed_count, cleaned_count
 
@@ -564,6 +685,7 @@ def main() -> int:
     parser.add_argument("--output", type=Path, help="Output processed PNG path (shirt.png or pants.png).")
     parser.add_argument("--assets-dir", type=Path, default=DEFAULT_ASSETS_DIR, help="Path to skill assets/ directory.")
     parser.add_argument("--verify-templates", action="store_true", help="Verify clean templates and R15 marked lines, then exit.")
+    parser.add_argument("--crop-1024", action="store_true", help="Pure 1:1 lossless 585x559 crop from a 1024x1024 padded template render (zero resizing if scale matches; auto-pack fallback otherwise).")
     parser.add_argument("--auto-pack", action="store_true", help="Detect and pack each of the 18 UV islands individually from a 1:1 raw image.")
     parser.add_argument("--clean-shirt-hands", action="store_true", help="Snap bare-hand cutouts evenly across all 8 arm panels and clear arm bottoms to exact alpha=0.")
     parser.add_argument("--chroma-key", type=str, default="#FF00FF", help="Chroma-key hex color to remove (default #FF00FF, or 'none').")
@@ -590,10 +712,14 @@ def main() -> int:
     assert isinstance(r15, dict)
     uv_mask = build_uv_mask()
     did_auto_pack = False
+    crop_info: Optional[Dict[str, object]] = None
 
     with Image.open(args.input) as raw_img:
         original_size = raw_img.size
-        if args.auto_pack and raw_img.size != CANVAS_SIZE:
+        if args.crop_1024 and raw_img.size != CANVAS_SIZE:
+            arr, crop_info = crop_1024_native(raw_img)
+            did_auto_pack = True
+        elif args.auto_pack and raw_img.size != CANVAS_SIZE:
             arr, did_auto_pack = auto_pack_raw_panels(raw_img)
         else:
             img = raw_img.convert("RGBA")
@@ -644,6 +770,7 @@ def main() -> int:
         "input": str(args.input),
         "input_size": list(original_size),
         "auto_packed": did_auto_pack,
+        "crop_info": crop_info,
         "output": str(args.output),
         "output_size": list(out_img.size),
         "output_mode": out_img.mode,

@@ -4,8 +4,8 @@ A reusable **Agent Skill** (`roblox-2d-clothing`) for designing, generating, and
 
 ## Features
 
-- **Exact 18-Island UV Alignment:** Dynamic verification against the bundled clean templates (`0px` drift) and automatic `--auto-pack` cropping/resampling for `1:1` Nano Banana 3 outputs.
-- **Chroma-Key & Anti-Fringe Cleanup:** Removes `#FF00FF` (or `#00FF00`) bare-skin cutouts (neck hole, bare hands, arm bottoms) with hue safeguards, 2-pass dark JPEG-fringe cleanup, and `--clean-shirt-hands` wrist alignment.
+- **Exact 18-Island 1:1 Zero-Resize Cropping:** Includes `1024x1024` padded native-scale templates (`template_*_1024_crop.png`) so Nano Banana 3 paints at exact `585x559` native pixel dimensions and `process_template.py --crop-1024` crops cleanly with **zero resizing/blur** (with automatic `--auto-pack` fallback if scaled).
+- **Zero-Purple Chroma-Key & Anti-Fringe Cleanup:** Removes `#FF00FF` (or `#00FF00`) bare-skin cutouts (neck hole, bare hands, arm bottoms) with JPEG-compressed chroma detection, neck-gutter bridging, 3-pass dark fringe cleanup, neutral edge despill, and `--clean-shirt-hands`.
 - **Classic Roblox Tailoring Rules:** Built-in prompt rules for grainy/slightly-pixelated matte woven textures, clean R6 `Torso Back` top edges (no curved U-collar line), mirrored cuff buttons, curved jacket tails, and flat matte low-profile stylized shoes.
 - **Style & Pixelization Lookbook:** Includes [Roblox_2D_Clothing_Style_Guide.pdf](./Roblox_2D_Clothing_Style_Guide.pdf) covering 8 art styles (`S1`–`S8`) and 4 pixelization modes (`M0`–`M3`), defaulting to **S1 (Heritage Pixel-Tailored) + M1 (Selective Hybrid)**.
 - **WebGUI UI Mockup Templates:** Design mockups for the planned **BloxTailor** white ultra-rounded WebGUI studio (with R6/R15 drop-in 3D viewer and Substance-style procedural layer studio) live in [`design/ui_mockups/`](./design/ui_mockups/).
@@ -17,7 +17,9 @@ A reusable **Agent Skill** (`roblox-2d-clothing`) for designing, generating, and
 ├── .agent/skills/roblox-2d-clothing/
 │   ├── SKILL.md                          # Agent skill instructions & UV/tailoring spec
 │   ├── assets/
-│   │   ├── template_shirt_clean.png      # Clean color-block UV template (no labels/lines)
+│   │   ├── template_shirt_1024_crop.png  # Primary 1024x1024 padded 1:1 crop template (zero-resize)
+│   │   ├── template_pants_1024_crop.png
+│   │   ├── template_shirt_clean.png      # 585x559 clean color-block UV template
 │   │   ├── template_pants_clean.png
 │   │   ├── template_shirt_transparent.png
 │   │   ├── template_pants_transparent.png
@@ -44,21 +46,21 @@ Requires Python 3.10+ with `Pillow` and `numpy`.
 # Verify bundled clean & marked templates (18 UV islands, 0px drift)
 python ".agent/skills/roblox-2d-clothing/scripts/process_template.py" --verify-templates
 
-# Process generated shirt_raw.png -> upload-ready 585x559 RGBA shirt.png
+# Process generated shirt_raw.png -> upload-ready 585x559 RGBA shirt.png (pure 1:1 crop, zero resizing)
 python ".agent/skills/roblox-2d-clothing/scripts/process_template.py" `
   --input "outfits/my_suit/shirt_raw.png" `
   --output "outfits/my_suit/shirt.png" `
-  --auto-pack `
+  --crop-1024 `
   --chroma-key "#FF00FF" `
   --chroma-tolerance 75 `
   --despill-radius 3 `
   --clean-shirt-hands
 
-# Process generated pants_raw.png -> upload-ready 585x559 RGBA pants.png
+# Process generated pants_raw.png -> upload-ready 585x559 RGBA pants.png (pure 1:1 crop, zero resizing)
 python ".agent/skills/roblox-2d-clothing/scripts/process_template.py" `
   --input "outfits/my_suit/pants_raw.png" `
   --output "outfits/my_suit/pants.png" `
-  --auto-pack `
+  --crop-1024 `
   --chroma-key "#FF00FF" `
   --chroma-tolerance 75 `
   --despill-radius 3

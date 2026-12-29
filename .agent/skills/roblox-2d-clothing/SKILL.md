@@ -18,7 +18,9 @@ This skill packages the exact Roblox Classic 2D clothing templates, UV island sp
 .agent/skills/roblox-2d-clothing/
 ├── SKILL.md
 ├── assets/
-│   ├── template_shirt_clean.png       # Clean color-block UV template (no labels/lines)
+│   ├── template_shirt_1024_crop.png   # PRIMARY for Nano Banana 3 (exact 585x559 1:1 centered inside 1024x1024 -> zero-resize crop!)
+│   ├── template_pants_1024_crop.png
+│   ├── template_shirt_clean.png       # 585x559 clean color-block UV template (used for Python UV verification)
 │   ├── template_pants_clean.png
 │   ├── template_shirt_transparent.png # Official template with transparent 18 UV windows
 │   ├── template_pants_transparent.png
@@ -37,9 +39,10 @@ This skill packages the exact Roblox Classic 2D clothing templates, UV island sp
 
 ## 1. Critical Template & Output Rules
 
-- **ONLY pass `template_*_clean.png` (or `template_*_transparent.png` if testing) to Nano Banana 3.** Never feed the marked template to an image generator—it will accidentally bake faint `FRONT`, `L`, `B`, `R`, `F` letters or white dashed lines into the clothing texture.
-- **Note on transparent templates + `generate_image`:** Nano Banana 3 (`generate_image`) returns **RGB `.jpg`** files without an alpha channel and accepts **at most 3 reference images**. Even when given `template_*_transparent.png`, transparent cutouts (neck hole, bare hands, arm bottoms) must still be chroma-keyed (`#FF00FF` or `#00FF00`) or cut programmatically in Python.
-- **Avoid `#000000` black borders touching `#FF00FF` cutouts:** JPEG compression blends `#FF00FF` magenta and `#000000` black into dark purple shadow borders at the bottom of sleeves. Prefer a solid light-neutral gray (`#D8D8D8`) or matching `#FF00FF` background outside the UV islands, and pass `--clean-shirt-hands` to `process_template.py`.
+- **PREFERRED 1:1 ZERO-RESIZE CROP WORKFLOW (Default):** Pass `template_shirt_1024_crop.png` / `template_pants_1024_crop.png` to Nano Banana 3. These `1024x1024` templates place the exact `585x559` 18 UV islands centered at `(219, 232, 804, 791)` at **1:1 native pixel scale** inside a thin `587x561` guide frame surrounded by `#14161C` slate padding (zero text, zero 3D mini-avatars). Instruct Nano Banana 3 to paint strictly in-place inside the centered box WITHOUT zooming or scaling, then run `process_template.py --crop-1024` to perform a **pure lossless 1:1 pixel crop (`resized: false`)** with zero resampling blur! *(If Nano Banana ever scales the box anyway, `--crop-1024` automatically falls back to per-panel `--auto-pack`.)*
+- **NEVER feed `template_*_marked.png` to Nano Banana 3**—it will accidentally bake faint `FRONT`, `L`, `B`, `R`, `F` letters or white dashed lines into the clothing texture.
+- **Why `#FF00FF` chroma-key is still required for cutouts inside Antigravity:** Even though Nano Banana 3 understands transparency conceptually, Antigravity's built-in `generate_image` tool **always saves `.jpg` (`image/jpeg`, RGB only — no alpha channel)**. Requesting "transparent" in a `.jpg` turns empty neck/hand cutouts into solid white (which fuses into white dress collars and cuffs) or a baked gray-and-white checkerboard. Using flat `#FF00FF` magenta in the raw `.jpg` lets `process_template.py` cleanly cut bare skin to true 8-bit `alpha = 0`—and its upgraded JPEG-compressed magenta detector + gutter-bridging 3-pass cleanup + final neutral-despill leaves **0 purple pixels** in the final `shirt.png` and `pants.png`.
+- **Reference image limit:** `generate_image` accepts **at most 3 reference images**.
 - **ONLY use `template_*_marked.png` in Python** for extracting exact R15 joint Y-coordinates.
 - **Raw Image Delivery Rule:** Save Nano Banana intermediate outputs as `shirt_raw.png` and `pants_raw.png` directly inside `outfits/<name>/` alongside the final upload-ready `585x559` RGBA `shirt.png` and `pants.png` so the user can inspect and reuse them.
 - **No In-Agent Preview Rendering:** Do **NOT** render folded R6/R15 preview sheets—the user previews `shirt.png` and `pants.png` externally to conserve tokens.
@@ -135,33 +138,34 @@ Exact verified 1px white dotted-line rows from the bundled marked templates (alw
 Always generate `shirt.png` and `pants.png` in **two separate Nano Banana 3 (`image-generator`) calls**, saving the raw outputs visibly inside `outfits/<name>/`:
 
 1. **Plan the Design:** Define fabric textures, palette, style/pixelization mode (from `Roblox_2D_Clothing_Style_Guide.pdf`), seam Y-heights, transparent skin zones, and a chroma-key color not present in the outfit (`#FF00FF` default or `#00FF00`).
-2. **Generate raw shirt (`outfits/<name>/shirt_raw.png`):** Pass **at most 3** reference images: `assets/template_shirt_clean.png`, the user's outfit reference photo, and `examples/example_shirt.png` (or the chosen lookbook style tile). Request:
+2. **Generate raw shirt (`outfits/<name>/shirt_raw.png`):** Pass **at most 3** reference images: `assets/template_shirt_1024_crop.png`, the user's outfit reference photo, and `examples/example_shirt.png` (or the chosen lookbook style tile). Request:
+   - **Strict 1:1 scale lock:** Paint strictly in-place inside the centered `585x559` guide box of `template_shirt_1024_crop.png`—DO NOT zoom in or enlarge the panels; keep the outer `#14161C` slate margin and thin gray `587x561` frame untouched so Python can crop `(219, 232, 804, 791)` at 1:1 native resolution with ZERO resizing.
    - Exact flat 2D orthographic UV layout (zero 3D render, zero labels/text/avatars/dotted lines).
    - Chosen style & pixelization mode + matte fabric.
    - Clean `Torso Back` top edge (NO curved U-collar line).
-   - Solid `#FF00FF` bare skin cutouts (neck oval, lower arm hands, Arm Bottom squares).
-   - Light neutral gray (`#D8D8D8`) or `#FF00FF` outer background (avoid pure `#000000` black touching `#FF00FF` sleeve edges).
-3. **Generate raw pants (`outfits/<name>/pants_raw.png`):** Pass **at most 3** reference images: `assets/template_pants_clean.png`, `outfits/<name>/shirt_raw.png`, and `examples/example_pants.png` (for jacket tail & flat matte stylized shoe style). Request matching torso (clean `Torso Back`), curved coat tails, and flat matte low-profile stylized shoes + soles.
-4. **Post-Process (`scripts/process_template.py`) — output `shirt.png` & `pants.png` alongside raw files:**
+   - Solid flat `#FF00FF` bare skin cutouts (neck oval, lower arm hands, Arm Bottom squares).
+3. **Generate raw pants (`outfits/<name>/pants_raw.png`):** Pass **at most 3** reference images: `assets/template_pants_1024_crop.png`, `outfits/<name>/shirt_raw.png`, and `examples/example_pants.png` (for jacket tail & flat matte stylized shoe style). Request the same strict 1:1 unzoomed scale lock inside the centered `585x559` box, matching torso (clean `Torso Back`), curved coat tails, and flat matte low-profile stylized shoes + soles.
+4. **Post-Process (`scripts/process_template.py`) — pure 1:1 crop (`--crop-1024`) to `shirt.png` & `pants.png`:**
    ```powershell
-   # Shirt -> exact 585x559 RGBA
+   # Shirt -> exact 585x559 RGBA (pure 1:1 lossless crop, zero resizing!)
    python ".agent/skills/roblox-2d-clothing/scripts/process_template.py" `
      --input "outfits/<name>/shirt_raw.png" `
      --output "outfits/<name>/shirt.png" `
-     --auto-pack `
+     --crop-1024 `
      --chroma-key "#FF00FF" `
      --chroma-tolerance 75 `
      --despill-radius 3 `
      --clean-shirt-hands
 
-   # Pants -> exact 585x559 RGBA
+   # Pants -> exact 585x559 RGBA (pure 1:1 lossless crop, zero resizing!)
    python ".agent/skills/roblox-2d-clothing/scripts/process_template.py" `
      --input "outfits/<name>/pants_raw.png" `
      --output "outfits/<name>/pants.png" `
-     --auto-pack `
+     --crop-1024 `
      --chroma-key "#FF00FF" `
      --chroma-tolerance 75 `
      --despill-radius 3
    ```
-   Useful optional flags: `--cutout-neck`, `--cutout-hands N`, `--swap panelA:panelB`, `--flip-h panel`, `--shift-panel panel:dx:dy`.
+   *(For legacy full-bleed `1024x1024` raw images generated from `template_*_clean.png`, `--crop-1024` automatically falls back to `--auto-pack`.)*
+   Useful optional flags: `--auto-pack`, `--cutout-neck`, `--cutout-hands N`, `--swap panelA:panelB`, `--flip-h panel`, `--shift-panel panel:dx:dy`.
 5. **Deliver:** Return clickable links to `shirt.png`, `pants.png`, `shirt_raw.png`, and `pants_raw.png` (verifying both final PNGs passed the script's `585x559` `RGBA` & `outside_uv_nonzero=0` assertions). The user handles previewing on their own website.
