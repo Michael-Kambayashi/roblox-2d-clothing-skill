@@ -690,6 +690,7 @@ def main() -> int:
     parser.add_argument("--clean-shirt-hands", action="store_true", help="Snap bare-hand cutouts evenly across all 8 arm panels and clear arm bottoms to exact alpha=0.")
     parser.add_argument("--chroma-key", type=str, default="#FF00FF", help="Chroma-key hex color to remove (default #FF00FF, or 'none').")
     parser.add_argument("--chroma-tolerance", type=float, default=60.0, help="RGB distance tolerance for chroma key (default 60.0).")
+    parser.add_argument("--alpha-threshold", type=int, default=0, help="Zero out sparse near-transparent pixels with alpha < N (recommended 16 for native Nano Banana 3 transparent PNGs).")
     parser.add_argument("--despill-radius", type=int, default=2, help="Anti-fringe neighbor cleanup radius in px (default 2).")
     parser.add_argument("--snap-max-shift", type=int, default=6, help="Max global drift shift search in px (default 6; 0 disables).")
     parser.add_argument("--cutout-neck", action="store_true", help="Programmatically cut a smooth oval neck hole on Torso Top/Front.")
@@ -744,6 +745,10 @@ def main() -> int:
             tolerance=args.chroma_tolerance,
             despill_radius=args.despill_radius,
         )
+
+    if args.alpha_threshold > 0:
+        sparse = uv_mask & (arr[..., 3] > 0) & (arr[..., 3] < args.alpha_threshold)
+        arr[sparse] = [0, 0, 0, 0]
 
     if args.cutout_neck:
         apply_neck_cutout(arr)

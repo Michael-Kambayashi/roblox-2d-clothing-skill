@@ -32,17 +32,22 @@ This skill packages the exact Roblox Classic 2D clothing templates, UV island sp
 │   └── example_preview.png            # Reference folded render
 └── scripts/
     ├── uv_spec.py                     # Shared 18-island UV map & R15 line extractor
-    └── process_template.py            # Auto-pack, 18-island mask, chroma-key, despill, cutouts
+    ├── generate_direct.py             # PRIMARY: Direct Gemini API Nano Banana 3 (native transparent PNG + hard-mask Torso->Leg Seam Bridge)
+    └── process_template.py            # Pure 1:1 crop (--crop-1024), auto-pack, UV mask, alpha threshold, chroma-key fallback
 ```
 
 ---
 
 ## 1. Critical Template & Output Rules
 
-- **PREFERRED 1:1 ZERO-RESIZE CROP WORKFLOW (Default):** Pass `template_shirt_1024_crop.png` / `template_pants_1024_crop.png` to Nano Banana 3. These `1024x1024` templates place the exact `585x559` 18 UV islands centered at `(219, 232, 804, 791)` at **1:1 native pixel scale** inside a thin `587x561` guide frame surrounded by `#14161C` slate padding (zero text, zero 3D mini-avatars). Instruct Nano Banana 3 to paint strictly in-place inside the centered box WITHOUT zooming or scaling, then run `process_template.py --crop-1024` to perform a **pure lossless 1:1 pixel crop (`resized: false`)** with zero resampling blur! *(If Nano Banana ever scales the box anyway, `--crop-1024` automatically falls back to per-panel `--auto-pack`.)*
+- **PRIMARY WORKFLOW — Direct Gemini API (`scripts/generate_direct.py`, `gemini-nano-banana-3` on `v1beta`):**
+  - Calls `gemini-nano-banana-3` directly via `google-genai >= 3.8.0` (`api_version="v1beta"`) with `response_format={"type": "image", "background": "transparent", "mime_type": "image/png", "aspect_ratio": "1:1", "image_size": "1K"}`.
+  - **Native lossless 8-bit RGBA PNG transparency:** ZERO `#FF00FF` purple chroma-keying, ZERO pink collar halos, ZERO jagged chroma-key cuff notches, ZERO `.jpg` compression loss, and up to **14 reference images**.
+  - **Hard-Mask 1:1 Scale Lock + Torso-to-Leg Seam Bridge:** Uses `image_metadata` hard masks (`reference_type="base_image"` + `"mask"`) locked to exact `1:1` (`585x559` inside `1024x1024`) AND stamps the exact bottom `3px` of `shirt.png`'s Torso panels onto the top `3px` of the corresponding Leg wrap panels (locked black in the hard mask) so pants pinstripes and open jacket splits align **0px seam jump** with the shirt torso!
+- **FALLBACK WORKFLOW (When No `GEMINI_API_KEY` Is Configured — AGY Built-in `image-generator`):**
+  - Pass `template_shirt_1024_crop.png` / `template_pants_1024_crop.png` to `image-generator` and process with `process_template.py --crop-1024 --chroma-key "#FF00FF" --clean-shirt-hands`.
+  - *Why chroma-key is only needed in this fallback:* AGY's built-in `generate_image` wrapper always outputs lossy `image/jpeg` (`.jpg`, RGB only, max 3 reference images) with no alpha channel.
 - **NEVER feed `template_*_marked.png` to Nano Banana 3**—it will accidentally bake faint `FRONT`, `L`, `B`, `R`, `F` letters or white dashed lines into the clothing texture.
-- **Why `#FF00FF` chroma-key is still required for cutouts inside Antigravity:** Even though Nano Banana 3 understands transparency conceptually, Antigravity's built-in `generate_image` tool **always saves `.jpg` (`image/jpeg`, RGB only — no alpha channel)**. Requesting "transparent" in a `.jpg` turns empty neck/hand cutouts into solid white (which fuses into white dress collars and cuffs) or a baked gray-and-white checkerboard. Using flat `#FF00FF` magenta in the raw `.jpg` lets `process_template.py` cleanly cut bare skin to true 8-bit `alpha = 0`—and its upgraded JPEG-compressed magenta detector + gutter-bridging 3-pass cleanup + final neutral-despill leaves **0 purple pixels** in the final `shirt.png` and `pants.png`.
-- **Reference image limit:** `generate_image` accepts **at most 3 reference images**.
 - **ONLY use `template_*_marked.png` in Python** for extracting exact R15 joint Y-coordinates.
 - **Raw Image Delivery Rule:** Save Nano Banana intermediate outputs as `shirt_raw.png` and `pants_raw.png` directly inside `outfits/<name>/` alongside the final upload-ready `585x559` RGBA `shirt.png` and `pants.png` so the user can inspect and reuse them.
 - **No In-Agent Preview Rendering:** Do **NOT** render folded R6/R15 preview sheets—the user previews `shirt.png` and `pants.png` externally to conserve tokens.
@@ -133,8 +138,29 @@ Exact verified 1px white dotted-line rows from the bundled marked templates (alw
 
 ---
 
-## 6. Generation & Post-Processing Workflow (Two Separate Calls)
+## 6. Generation & Post-Processing Workflow
 
+### Path A (Recommended): Direct Gemini API (`scripts/generate_direct.py`) — True Transparent PNG + Seam Bridge
+Requires `google-genai >= 3.8.0` and `GEMINI_API_KEY` in environment or workspace `.env`:
+
+```powershell
+# Generate BOTH shirt.png and seam-bridged pants.png in one command (native lossless RGBA PNG, zero purple chroma-key, zero resizing!)
+python ".agent/skills/roblox-2d-clothing/scripts/generate_direct.py" `
+  --mode full `
+  --ref "path/to/reference_photo.jpg" `
+  --out-dir "outfits/my_suit" `
+  --style S1 `
+  --pixel-mode M1 `
+  --description "1930s dark espresso-brown wool 3-piece pinstripe suit with warm-gold pinstripes, champagne-gold micro-dot tie, ivory spread collar, white pocket square, silver belt buckle, ivory cuffs, 3 sleeve buttons, and flat matte shoes."
+```
+
+What `generate_direct.py` does automatically:
+1. Builds a transparent `1024x1024` 1:1 shirt base + hard mask (`white` strictly inside the 18 UV rectangles) and calls `gemini-nano-banana-3` on `v1beta` with `background="transparent"`, `mime_type="image/png"`, `image_size="1K"`.
+2. Saves `shirt_raw.png`, crops 1:1 lossless (`--crop-1024 --chroma-key none --alpha-threshold 16 --clean-shirt-hands`) to exact `585x559` RGBA `shirt.png`.
+3. Builds a **Torso-to-Leg Seam-Bridge** `1024x1024` base + hard mask locking all 6 Torso panels from `shirt.png` **plus** stamping the bottom `3px` of Torso Front/Right/Left/Back directly onto the top `3px` of the 6 corresponding Leg wrap panels (locked black in the hard mask!).
+4. Calls `gemini-nano-banana-3` to paint the legs downward from those exact locked pixels (`pants_raw.png`) and crops 1:1 lossless to `pants.png`.
+
+### Path B (Fallback without `GEMINI_API_KEY`): Built-in `image-generator` Subagent
 Always generate `shirt.png` and `pants.png` in **two separate Nano Banana 3 (`image-generator`) calls**, saving the raw outputs visibly inside `outfits/<name>/`:
 
 1. **Plan the Design:** Define fabric textures, palette, style/pixelization mode (from `Roblox_2D_Clothing_Style_Guide.pdf`), seam Y-heights, transparent skin zones, and a chroma-key color not present in the outfit (`#FF00FF` default or `#00FF00`).
